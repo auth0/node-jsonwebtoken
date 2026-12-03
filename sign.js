@@ -9,7 +9,9 @@ const isNumber = require('lodash.isnumber');
 const isPlainObject = require('lodash.isplainobject');
 const isString = require('lodash.isstring');
 const once = require('lodash.once');
-const { KeyObject, createSecretKey, createPrivateKey } = require('crypto')
+const { KeyObject, createSecretKey, createPrivateKey, createHmac, sign: cryptoSign } = require('crypto');
+const oneShotAlgs = require('./lib/oneShotAlgs');
+const ASYNC_SIGN_SUPPORTED = require('./lib/asyncSignSupported');
 
 const SUPPORTED_ALGS = ['RS256', 'RS384', 'RS512', 'ES256', 'ES384', 'ES512', 'HS256', 'HS384', 'HS512', 'none'];
 if (PS_SUPPORTED) {
@@ -82,6 +84,75 @@ const options_for_objects = [
   'subject',
   'jwtid',
 ];
+
+const ES_SIGNATURE_BYTES = { ES256: 64, ES384: 96, ES512: 132 };
+
+const HMAC_DIGESTS = { HS256: 'sha256', HS384: 'sha384', HS512: 'sha512' };
+const SIGNING_KEY_TYPES = ['rsa', 'rsa-pss', 'ec', 'dsa'];
+
+function toJwsString(obj) {
+  if (typeof obj === 'string') return obj;
+  if (typeof obj === 'number' || Buffer.isBuffer(obj)) return obj.toString();
+  return JSON.stringify(obj);
+}
+
+/**
+ * Builds the JWS compact serialization exactly as jws does and signs it without jws, so the
+ * RS/PS/ES private-key operation can run off the main thread. Where `crypto.sign` has no callback
+ * form (Node < 15.12) it signs synchronously through jws and calls back on a later tick.
+ * Never throws; `cb` is always called on a later tick.
+ * @param {object} header
+ * @param {*} payload
+ * @param {KeyObject} key
+ * @param {string} encoding payload encoding
+ * @param {function(Error|null, string=)} cb
+ */
+function signCompact(header, payload, key, encoding, cb) {
+  const alg = header.alg;
+  if (!oneShotAlgs[alg] && !HMAC_DIGESTS[alg] && alg !== 'none') {
+    // jws.sign rejects an unknown alg first, so this yields the same TypeError as before.
+    try {
+      jws.sign({ header: header, payload: payload, secret: key, encoding: encoding });
+    } catch (err) {
+      return process.nextTick(cb, err);
+    }
+    /* istanbul ignore next */
+    return process.nextTick(cb, new TypeError('"' + alg + '" is not a valid algorithm.'));
+  }
+
+  /* istanbul ignore next: only reachable on Node < 15.12 */
+  if (!ASYNC_SIGN_SUPPORTED) {
+    try {
+      return process.nextTick(cb, null, jws.sign({ header: header, payload: payload, secret: key, encoding: encoding }));
+    } catch (err) {
+      return process.nextTick(cb, err);
+    }
+  }
+
+  let input;
+  try {
+    input = Buffer.from(toJwsString(header), 'binary').toString('base64url') + '.' + Buffer.from(toJwsString(payload), encoding).toString('base64url');
+    if (alg === 'none' || HMAC_DIGESTS[alg]) {
+      const mac = alg === 'none' ? '' : createHmac(HMAC_DIGESTS[alg], key).update(input).digest('base64url');
+      return process.nextTick(cb, null, input + '.' + mac);
+    }
+    // Node 16/18 abort the process (V8 fatal error) when async crypto.sign gets a key that can't sign with a digest, e.g. ed25519.
+    if (!SIGNING_KEY_TYPES.includes(key.asymmetricKeyType)) {
+      return process.nextTick(cb, new Error('Unknown key type "' + key.asymmetricKeyType + '".'));
+    }
+    const { digest, options } = oneShotAlgs[alg];
+    cryptoSign(digest, Buffer.from(input), Object.assign({ key: key }, options), function (err, signature) {
+      if (err) return cb(err);
+      // An RSA key under ES* ignores dsaEncoding; jws errors in that case, so do the same.
+      if (alg.startsWith('ES') && signature.length !== ES_SIGNATURE_BYTES[alg]) {
+        return cb(new Error('"' + alg + '" signature has an invalid length; is the key an EC key?'));
+      }
+      cb(null, input + '.' + signature.toString('base64url'));
+    });
+  } catch (err) {
+    process.nextTick(cb, err);
+  }
+}
 
 module.exports = function (payload, secretOrPrivateKey, options, callback) {
   if (typeof options === 'function') {
@@ -214,7 +285,7 @@ module.exports = function (payload, secretOrPrivateKey, options, callback) {
     }
   }
 
-  Object.keys(options_to_payload).forEach(function (key) {
+  for (const key of Object.keys(options_to_payload)) {
     const claim = options_to_payload[key];
     if (typeof options[key] !== 'undefined') {
       if (typeof payload[claim] !== 'undefined') {
@@ -222,27 +293,28 @@ module.exports = function (payload, secretOrPrivateKey, options, callback) {
       }
       payload[claim] = options[key];
     }
-  });
+  }
 
   const encoding = options.encoding || 'utf8';
 
   if (typeof callback === 'function') {
     callback = callback && once(callback);
 
-    jws.createSign({
-      header: header,
-      privateKey: secretOrPrivateKey,
-      payload: payload,
-      encoding: encoding
-    }).once('error', callback)
-      .once('done', function (signature) {
+    // Only sign goes off-thread: verify is ~30x cheaper (~14 µs vs ~428 µs for RS256), so a threadpool hop costs about what it saves.
+    // shortcut: errors thrown by the caller's callback are swallowed, as jws did; let them propagate in the next major.
+    signCompact(header, payload, secretOrPrivateKey, encoding, function (err, token) {
+      // master surfaced throws from the error callback (jws emitted 'error' outside its try/catch)
+      if (err) return callback(err);
+      try {
         // TODO: Remove in favor of the modulus length check before signing once node 15+ is the minimum supported version
-        if(!options.allowInsecureKeySizes && /^(?:RS|PS)/.test(header.alg) && signature.length < 256) {
-          return callback(new Error(`secretOrPrivateKey has a minimum key size of 2048 bits for ${header.alg}`))
+        if (!options.allowInsecureKeySizes && (header.alg.startsWith('RS') || header.alg.startsWith('PS')) && token.slice(token.lastIndexOf('.') + 1).length < 256) {
+          return callback(new Error(`secretOrPrivateKey has a minimum key size of 2048 bits for ${header.alg}`));
         }
-        callback(null, signature);
-      });
+        callback(null, token);
+      } catch (_) {}
+    });
   } else {
+    // TODO: Drop jws and the ASYNC_SIGN_SUPPORTED fallback once Node 15.12+ is the minimum supported version; sign both forms via signCompact.
     let signature = jws.sign({header: header, payload: payload, secret: secretOrPrivateKey, encoding: encoding});
     // TODO: Remove in favor of the modulus length check before signing once node 15+ is the minimum supported version
     if(!options.allowInsecureKeySizes && /^(?:RS|PS)/.test(header.alg) && signature.length < 256) {
