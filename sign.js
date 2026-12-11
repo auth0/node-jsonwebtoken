@@ -83,6 +83,21 @@ const options_for_objects = [
   'jwtid',
 ];
 
+// PEM/SSH/JWK material must never silently become an HMAC secret: a public
+// key is public, so signing HS* with it would let anyone holding the public
+// key forge tokens. createPrivateKey rejects public keys, so without this
+// guard they fall through to createSecretKey and become a 'secret' KeyObject.
+function looksLikeAsymmetricKey(key) {
+  if (typeof key === 'string') {
+    // OpenSSL accepts text before a PEM header, so BEGIN must match anywhere.
+    return key.indexOf('-----BEGIN') !== -1 || /^\s*(ssh-|\{)/.test(key)
+  }
+  if (Buffer.isBuffer(key)) {
+    return key.indexOf('-----BEGIN') !== -1
+  }
+  return false
+}
+
 module.exports = function (payload, secretOrPrivateKey, options, callback) {
   if (typeof options === 'function') {
     callback = options;
@@ -115,6 +130,9 @@ module.exports = function (payload, secretOrPrivateKey, options, callback) {
     try {
       secretOrPrivateKey = createPrivateKey(secretOrPrivateKey)
     } catch (_) {
+      if (looksLikeAsymmetricKey(secretOrPrivateKey)) {
+        return failure(new Error('secretOrPrivateKey is not valid key material'));
+      }
       try {
         secretOrPrivateKey = createSecretKey(typeof secretOrPrivateKey === 'string' ? Buffer.from(secretOrPrivateKey) : secretOrPrivateKey)
       } catch (_) {
