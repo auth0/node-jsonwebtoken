@@ -16,6 +16,38 @@ describe('HS256', function() {
       }).to.throw(Error, 'must be a symmetric key')
     })
 
+    it('should throw if the secret is a public key in PEM format', function () {
+      const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+
+      expect(function () {
+        jwt.sign({ foo: 'bar' }, publicKey.export({ type: 'spki', format: 'pem' }), { algorithm: 'HS256' })
+      }).to.throw(Error, 'secretOrPrivateKey is not valid key material')
+    })
+
+    it('should throw if the secret is a public key in PEM format as a Buffer', function () {
+      const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+
+      expect(function () {
+        jwt.sign({ foo: 'bar' }, Buffer.from(publicKey.export({ type: 'spki', format: 'pem' })), { algorithm: 'HS256' })
+      }).to.throw(Error, 'secretOrPrivateKey is not valid key material')
+    })
+
+    it('should throw if the secret is an EC public key in PEM format', function () {
+      const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+
+      expect(function () {
+        jwt.sign({ foo: 'bar' }, publicKey.export({ type: 'spki', format: 'pem' }), { algorithm: 'HS256' })
+      }).to.throw(Error, 'secretOrPrivateKey is not valid key material')
+    })
+
+    it('should throw if the secret is a private key in PEM format', function () {
+      const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+
+      expect(function () {
+        jwt.sign({ foo: 'bar' }, privateKey.export({ type: 'pkcs8', format: 'pem' }), { algorithm: 'HS256' })
+      }).to.throw(Error, 'must be a symmetric key')
+    })
+
     it('should throw if the payload is undefined', function () {
       expect(function () {
         jwt.sign(undefined, "secret", { algorithm: 'HS256' })
