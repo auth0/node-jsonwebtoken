@@ -237,6 +237,31 @@ describe('verify', function() {
           done();
         });
       });
+      it('should use zero as the clockTimestamp for expiration', function () {
+        clock = sinon.useFakeTimers(20000);
+        const token = jwt.sign({exp: 10}, key, {noTimestamp: true});
+
+        assert.deepEqual(jwt.verify(token, key, {clockTimestamp: 0}), {exp: 10});
+      });
+      it('should use zero as the clockTimestamp for notBefore', function () {
+        clock = sinon.useFakeTimers(20000);
+        const token = jwt.sign({nbf: 10}, key, {noTimestamp: true});
+
+        assert.throws(function () {
+          jwt.verify(token, key, {clockTimestamp: 0});
+        }, jwt.NotBeforeError, 'jwt not active');
+      });
+      it('should use the current time when clockTimestamp is undefined or omitted', function () {
+        clock = sinon.useFakeTimers(20000);
+        const token = jwt.sign({exp: 10}, key, {noTimestamp: true});
+
+        assert.throws(function () {
+          jwt.verify(token, key, {clockTimestamp: undefined});
+        }, jwt.TokenExpiredError, 'jwt expired');
+        assert.throws(function () {
+          jwt.verify(token, key);
+        }, jwt.TokenExpiredError, 'jwt expired');
+      });
       it('should verify clockTimestamp is a number', function (done) {
         const token = jwt.sign({foo: 'bar', iat: clockTimestamp, exp: clockTimestamp + 1}, key);
         jwt.verify(token, key, {clockTimestamp: 'notANumber'}, function (err, p) {
