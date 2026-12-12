@@ -197,7 +197,14 @@ module.exports = function (jwtString, secretOrPublicKey, options, callback) {
 
       const match = target.some(function (targetAudience) {
         return audiences.some(function (audience) {
-          return audience instanceof RegExp ? audience.test(targetAudience) : audience === targetAudience;
+          if (!(audience instanceof RegExp)) {
+            return audience === targetAudience;
+          }
+          // Global and sticky regexes carry lastIndex between test() calls,
+          // so testing the caller's regex directly would make repeated
+          // verifications with the same options alternately pass and fail.
+          const regex = new RegExp(audience.source, audience.flags.replace(/[gy]/g, ''));
+          return regex.test(targetAudience);
         });
       });
 

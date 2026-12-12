@@ -432,5 +432,16 @@ describe('audience', function() {
         });
       });
     });
+
+    it('should verify repeatedly with the same global or sticky Regex "audience" option', function () {
+      const token = jwt.sign({}, 'secret', {audience: 'urn:foo'});
+
+      [/^urn:foo$/g, /^urn:foo$/y].forEach((audience) => {
+        for (let i = 0; i < 3; i++) {
+          expect(jwt.verify(token, 'secret', {audience})).to.have.property('aud', 'urn:foo');
+        }
+        expect(audience.lastIndex).to.equal(0);
+      });
+    });
   });
 });
