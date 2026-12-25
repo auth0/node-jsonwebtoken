@@ -145,6 +145,10 @@ module.exports = function (jwtString, secretOrPublicKey, options, callback) {
       return done(new JsonWebTokenError('invalid algorithm'));
     }
 
+    if (!secretOrPublicKey && header.alg !== 'none') {
+      return done(new JsonWebTokenError('secret or public key must be provided'));
+    }
+
     if (header.alg.startsWith('HS') && secretOrPublicKey.type !== 'secret') {
       return done(new JsonWebTokenError((`secretOrPublicKey must be a symmetric key when using ${header.alg}`)))
     } else if (/^(?:RS|PS|ES)/.test(header.alg) && secretOrPublicKey.type !== 'public') {

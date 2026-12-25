@@ -298,4 +298,94 @@ describe('verify', function() {
       }).to.not.throw('"alg" parameter for "rsa" key type must be one of: RS256, PS256, RS384, PS384, RS512, PS512.');
     });
   });
+
+  describe('when verifying an unsigned token without a resolved key', function () {
+    const makeUnsignedToken = function (alg) {
+      const toBase64Url = function (obj) {
+        return Buffer.from(JSON.stringify(obj))
+          .toString('base64')
+          .replace(/[=]/g, '')
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_');
+      };
+      return toBase64Url({ alg: alg, typ: 'JWT' }) + '.' + toBase64Url({ foo: 'bar' }) + '.';
+    };
+
+    ['HS256', 'RS256', 'ES256', 'PS256'].forEach(function (alg) {
+      it('should throw JsonWebTokenError for ' + alg + ' when secretOrPublicKey is null', function () {
+        const token = makeUnsignedToken(alg);
+
+        expect(function () {
+          jwt.verify(token, null, { algorithms: [alg] });
+        }).to.throw(JsonWebTokenError, /secret or public key must be provided/);
+      });
+
+      it('should throw JsonWebTokenError for ' + alg + ' when secretOrPublicKey is undefined', function () {
+        const token = makeUnsignedToken(alg);
+
+        expect(function () {
+          jwt.verify(token, undefined, { algorithms: [alg] });
+        }).to.throw(JsonWebTokenError, /secret or public key must be provided/);
+      });
+    });
+
+    it('should throw JsonWebTokenError when algorithms includes both HS256 and none', function () {
+      const token = makeUnsignedToken('HS256');
+
+      expect(function () {
+        jwt.verify(token, null, { algorithms: ['HS256', 'none'] });
+      }).to.throw(JsonWebTokenError, /secret or public key must be provided/);
+    });
+
+    it('should pass JsonWebTokenError to callback when secretOrPublicKey is null', function (done) {
+      const token = makeUnsignedToken('HS256');
+
+      jwt.verify(token, null, { algorithms: ['HS256'] }, function (err, payload) {
+        assert.instanceOf(err, JsonWebTokenError);
+        assert.equal(err.message, 'secret or public key must be provided');
+        assert.isUndefined(payload);
+        done();
+      });
+    });
+
+    it('should pass JsonWebTokenError to callback when async key callback resolves to undefined', function (done) {
+      const token = makeUnsignedToken('RS256');
+      const getKey = function (header, callback) {
+        setImmediate(function () {
+          callback(null, undefined);
+        });
+      };
+
+      jwt.verify(token, getKey, { algorithms: ['RS256'] }, function (err, payload) {
+        assert.instanceOf(err, JsonWebTokenError);
+        assert.equal(err.message, 'secret or public key must be provided');
+        assert.isUndefined(payload);
+        done();
+      });
+    });
+
+    it('should pass JsonWebTokenError to callback when async key callback resolves to null', function (done) {
+      const token = makeUnsignedToken('HS256');
+      const getKey = function (header, callback) {
+        setImmediate(function () {
+          callback(null, null);
+        });
+      };
+
+      jwt.verify(token, getKey, { algorithms: ['HS256'] }, function (err, payload) {
+        assert.instanceOf(err, JsonWebTokenError);
+        assert.equal(err.message, 'secret or public key must be provided');
+        assert.isUndefined(payload);
+        done();
+      });
+    });
+
+    it('should still reject with invalid algorithm when token alg is not in options.algorithms', function () {
+      const token = makeUnsignedToken('RS256');
+
+      expect(function () {
+        jwt.verify(token, null, { algorithms: ['HS256'] });
+      }).to.throw(JsonWebTokenError, /invalid algorithm/);
+    });
+  });
 });
